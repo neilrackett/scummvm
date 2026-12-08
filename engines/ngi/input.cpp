@@ -28,6 +28,7 @@
 #include "ngi/gameloader.h"
 #include "ngi/statics.h"
 #include "ngi/interaction.h"
+#include "ngi/xmlnode.h"
 #include "ngi/fullpipe/constants.h"
 
 namespace NGI {
@@ -96,6 +97,117 @@ void CursorController::render() {
 			static_cast<PictureObject *>(_object)->renderAtPos(_screenX + _objectOffsetX, _screenY + _objectOffsetY);
 		else
 			warning("STUB/untested: CCursorController::Render of an object that is not a picture");
+	}
+	if (!_pointerShown)
+		return;
+	for (const Pointer &pointer : _pointers) {
+		if (pointer.type != _cursorType || !pointer.picture)
+			continue;
+		// CCursor::Render (F52FC)
+		if (pointer.picture->_objtype == kObjTypePictureObject)
+			static_cast<PictureObject *>(pointer.picture)->renderAtPos(_screenX - pointer.offsetX, _screenY - pointer.offsetY);
+		else
+			warning("STUB/untested: CCursor::Render of an object that is not a picture");
+	}
+}
+
+// CCursorController::Create (F5F88), CCursor::CCursor (F5150)
+void CursorController::create(const XmlNode &node) {
+	for (uint i = 0; i < node.childCount(); i++) {
+		const XmlNode &child = node[i];
+		if (child.name() != "CURSOR")
+			continue;
+		Pointer pointer;
+		pointer.type = child.attrInt("type", 0);
+		pointer.offsetX = child.attrFloat("ofsX", 0.0f);
+		pointer.offsetY = child.attrFloat("ofsY", 0.0f);
+		pointer.sceneName = child.attrStr("scene", "");
+		pointer.pictureName = child.attrStr("id", "");
+		pointer.move = child.attrStr("move", "");
+		_pointers.push_back(pointer);
+	}
+}
+
+// CCursorController::Init (F556C), CCursor::Init (F5258), FindVis (F7B86)
+void CursorController::initPointers() {
+	const ObjectIdList &ids = g_ngi->_gameProject->_objectIds;
+	for (Pointer &pointer : _pointers) {
+		Scene *scene = g_ngi->findScene(ids.find(pointer.sceneName.c_str()));
+		pointer.picture = scene ? scene->findVisibleObject(ids.find(pointer.pictureName.c_str()), 0) : nullptr;
+		if (!pointer.picture)
+			warning("CCursor::Init: the picture %s of the pointer %d was not found", pointer.pictureName.c_str(), pointer.type);
+		if (!pointer.move.empty()) {
+			warning("STUB/untested: CCursor::Init starts the movement %s of the pointer", pointer.move.c_str());
+			pointer.frame = 0;
+		}
+	}
+}
+
+// CCursorController::Load (F55FC), CCursor::Load (F5498): loads the picture (virtual there)
+uint CursorController::load() {
+	uint size = 0;
+	for (const Pointer &pointer : _pointers) {
+		if (pointer.picture && pointer.picture->_objtype == kObjTypePictureObject)
+			size += static_cast<PictureObject *>(pointer.picture)->load();
+		else if (pointer.picture && pointer.picture->_objtype == kObjTypeStaticANIObject)
+			size += static_cast<AniObject *>(pointer.picture)->load();
+	}
+	return size;
+}
+
+// CCursorController::Unload (F55D6), CCursor::Unload (F54A8)
+uint CursorController::unload() {
+	uint size = 0;
+	for (const Pointer &pointer : _pointers) {
+		if (pointer.picture && pointer.picture->_objtype == kObjTypePictureObject)
+			size += static_cast<PictureObject *>(pointer.picture)->unload();
+		else if (pointer.picture && pointer.picture->_objtype == kObjTypeStaticANIObject)
+			size += static_cast<AniObject *>(pointer.picture)->unload();
+	}
+	return size;
+}
+
+// CGame +28 (a scene is being set: the type 7) is not modelled
+void CursorController::calcCursorType() {
+	Scene *scene = g_ngi->getCurrentScene();
+	if (!scene)
+		return;
+	_cursorType = scene->getCursorType(_hotSceneX, _hotSceneY);
+	const bool inventory = g_ngi->isInventoryEnabled();
+	if (inventory) {
+		const int inventoryType = g_ngi->_inventory->getCursorType(_hotScreenX, _hotScreenY);
+		if (inventoryType != -1)
+			_cursorType = inventoryType;
+	}
+	_objectVisible = scene->isCursorObjectRender(_hotSceneX, _hotSceneY);
+	if (inventory)
+		_objectVisible = _objectVisible && g_ngi->_inventory->Scene::isCursorObjectRender(_hotSceneX, _hotSceneY);
+}
+
+// CCursor::Update (F54B8)
+bool CursorController::Pointer::update(uint32 elapsed) {
+	if (frame < 0)
+		return false;
+	if (!picture || picture->_objtype != kObjTypeStaticANIObject) {
+		warning("STUB/untested: CCursor::Update of a pointer that is not an animation");
+		return false;
+	}
+	AniObject *ani = static_cast<AniObject *>(picture);
+	ani->update(elapsed);
+	const int curFrame = ani->getCurFrame();
+	if (curFrame == frame)
+		return false;
+	frame = curFrame;
+	return true;
+}
+
+// CCursorController::Update (F5C6C)
+void CursorController::update(uint32 elapsed) {
+	repopulateHitObjects(nullptr);
+	calcCursorType();
+	for (Pointer &pointer : _pointers) {
+		if (pointer.type == _cursorType)
+			pointer.update(elapsed);
 	}
 }
 
@@ -286,9 +398,9 @@ void NGIEngine::processArcade(Command *cmd) {
 
 	int idx;
 
-	if (cmd->_sceneClickX <= g_ngi->_aniMan2->_x) {
+	if (cmd->_sceneClickX <= g_ngi->_aniMan2->pivotX()) {
 		for (idx = (int)_arcadeKeys.size() - 1; idx >= 0; idx--) {
-			if (_arcadeKeys[idx].x < g_ngi->_aniMan2->_x)
+			if (_arcadeKeys[idx].x < g_ngi->_aniMan2->pivotX())
 				break;
 		}
 
@@ -296,7 +408,7 @@ void NGIEngine::processArcade(Command *cmd) {
 			return;
 	} else {
 		for (idx = 0; idx < (int)_arcadeKeys.size(); idx++) {
-			if (_arcadeKeys[idx].x > g_ngi->_aniMan2->_x)
+			if (_arcadeKeys[idx].x > g_ngi->_aniMan2->pivotX())
 				break;
 		}
 
@@ -363,9 +475,12 @@ void CursorController::onMouseMove(float x, float y) {
 }
 
 // hot spot of the cursor object: half its size plus the offset, halved again (F5718, F5B1C)
-static Common::Point hotSpot(const GameObject *object, float offsetX, float offsetY) {
-	const Common::Point size = object->getSize();
-	return Common::Point((size.x * 0.5f + offsetX) * 0.5f, (size.y * 0.5f + offsetY) * 0.5f);
+static Vector2 hotSpotF(const GameObject *object, float offsetX, float offsetY) {
+	const Vector2 size = object->getSizeF();
+	Vector2 hot;
+	hot.x = (size.x * 0.5f + offsetX) * 0.5f;
+	hot.y = (size.y * 0.5f + offsetY) * 0.5f;
+	return hot;
 }
 
 // CCursorController::RecalcCursorPos (F5718)
@@ -378,12 +493,27 @@ void CursorController::recalcCursorPos() {
 	_hotSceneX = _sceneX;
 	_hotSceneY = _sceneY;
 	if (_object) {
-		const Common::Point hot = hotSpot(_object, _objectOffsetX, _objectOffsetY);
+		const Vector2 hot = hotSpotF(_object, _objectOffsetX, _objectOffsetY);
 		_hotScreenX += hot.x;
 		_hotScreenY += hot.y;
 		_hotSceneX += hot.x;
 		_hotSceneY += hot.y;
 	}
+}
+
+// CCursorController::RecalcPos (F563E)
+void CursorController::recalcPos(int x, int y, float &gameX, float &gameY) const {
+	float px = x;
+	float py = y;
+	if (_object) {
+		const Vector2 hot = hotSpotF(_object, _objectOffsetX, _objectOffsetY);
+		px += hot.x;
+		py += hot.y;
+		px = px > 0.0f ? floorf(px) : 0.0f;
+		py = py > 0.0f ? floorf(py) : 0.0f;
+	}
+	gameX = px * _scaleX + _offsetX;
+	gameY = py * _scaleY + _offsetY;
 }
 
 // CCursorController::SetCursorPos (F5CA4)
@@ -401,7 +531,7 @@ void CursorController::setCursorPos(float x, float y) {
 	_hotSceneX = _sceneX;
 	_hotSceneY = _sceneY;
 	if (_object) {
-		const Common::Point hot = hotSpot(_object, _objectOffsetX, _objectOffsetY);
+		const Vector2 hot = hotSpotF(_object, _objectOffsetX, _objectOffsetY);
 		_hotScreenX += hot.x;
 		_hotScreenY += hot.y;
 		_hotSceneX += hot.x;
@@ -443,7 +573,7 @@ void CursorController::repopulateHitObjects(Scene *scene) {
 		_hotSceneX = _screenX + scene->_x;
 		_hotSceneY = _screenY + scene->_y;
 		if (_object) {
-			const Common::Point hot = hotSpot(_object, _objectOffsetX, _objectOffsetY);
+			const Vector2 hot = hotSpotF(_object, _objectOffsetX, _objectOffsetY);
 			_hotSceneX += hot.x;
 			_hotSceneY += hot.y;
 		}
@@ -451,20 +581,30 @@ void CursorController::repopulateHitObjects(Scene *scene) {
 		scene = g_ngi->getCurrentScene();
 	}
 
-	if (scene) {
-		// shown and hit objects of the scene (CVisibleObject::Hit(x, y, 256), flag 2 of the XML objects)
+	if (scene && !(g_ngi->_gameVersion >= 201509 && g_ngi->_sceneSetting)) {
 		Common::Array<GameObject *> hit;
-		for (PictureObject *picture : scene->_pictureObjects) {
-			if ((picture->_flags & 4) && (picture->_objectFlags & 2) && picture->hit(_hotSceneX, _hotSceneY))
-				hit.push_back(picture);
-		}
-		for (PictureObject *picture : scene->_roamingPictures) {
-			if ((picture->_flags & 4) && (picture->_objectFlags & 2) && picture->hit(_hotSceneX, _hotSceneY))
-				hit.push_back(picture);
-		}
-		for (AniObject *ani : scene->_renderableAnis) {
-			if ((ani->_flags & 4) && (ani->_objectFlags & 2) && ani->hit(_hotSceneX, _hotSceneY))
-				hit.push_back(ani);
+		if (g_ngi->_gameVersion >= 201509) {
+			// CScene +176 in its list order, CVisibleObject::Hit(x, y, 256)
+			for (GameObject *object : scene->_renderables) {
+				if (!(object->_flags & 4))
+					continue;
+				if (object->visibleHit(_hotSceneX, _hotSceneY))
+					hit.push_back(object);
+			}
+		} else {
+			// shown and hit objects of the scene (flag 2 of the XML objects)
+			for (PictureObject *picture : scene->_pictureObjects) {
+				if ((picture->_flags & 4) && (picture->_objectFlags & 2) && picture->hit(_hotSceneX, _hotSceneY))
+					hit.push_back(picture);
+			}
+			for (PictureObject *picture : scene->_roamingPictures) {
+				if ((picture->_flags & 4) && (picture->_objectFlags & 2) && picture->hit(_hotSceneX, _hotSceneY))
+					hit.push_back(picture);
+			}
+			for (AniObject *ani : scene->_renderableAnis) {
+				if ((ani->_flags & 4) && (ani->_objectFlags & 2) && ani->hit(_hotSceneX, _hotSceneY))
+					hit.push_back(ani);
+			}
 		}
 		// std::multiset with zCompare: ascending z, equal ones in insertion order
 		for (GameObject *object : hit) {

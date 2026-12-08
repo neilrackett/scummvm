@@ -27,6 +27,7 @@ namespace NGI {
 class Texture;
 class GameObject;
 class Scene;
+class XmlNode;
 
 void setInputDisabled(bool state);
 
@@ -77,6 +78,22 @@ public:
 	float _offsetX = 0; // +128
 	float _offsetY = 0; // +132
 	Common::Array<GameObject *> _hitObjects; // +12: objects under the cursor, lowest z first
+	/** CCursor (+36): the picture that is shown for a cursor type */
+	struct Pointer {
+		int type = 0;
+		GameObject *picture = nullptr;
+		float offsetX = 0;
+		float offsetY = 0;
+		int frame = -1; // CCursor +16: the frame of the movement, -1 without one
+		Common::String sceneName; // +20
+		Common::String pictureName; // +24
+		Common::String move; // +28
+		/** CCursor::Update (F54B8): true when the frame of the moving picture changed */
+		bool update(uint32 elapsed);
+	};
+	Common::Array<Pointer> _pointers;
+	int _cursorType = 0; // +80
+	bool _pointerShown = true; // +116
 
  public:
 	CursorController();
@@ -87,8 +104,19 @@ public:
 	void setCursorMode(bool mode);
 
 	void render(int x, int y);
-	/** CCursorController::Render: draws the held object (no pointer images, no cursor text) */
+	/** CCursorController::Render: the held object and the pointer picture, no cursor text */
 	void render();
+	/** CCursorController::Create (F5F88), CCursor::CCursor (F5150): a CURSOR child makes a pointer */
+	void create(const XmlNode &node);
+	/** CCursorController::Init (F556C), CCursor::Init (F5258): find the pointer pictures */
+	void initPointers();
+	/** CCursorController::Load (F55FC) / Unload (F55D6): the pictures of the pointers */
+	uint load();
+	uint unload();
+	/** CCursorController::CalcCursorType (F5802) */
+	void calcCursorType();
+	/** CCursorController::Update (F5C6C) */
+	void update(uint32 elapsed);
 	void setCursor(int id);
 
 	void setObject(Texture *pic) { _cursorItemPicture = pic; }
@@ -98,6 +126,8 @@ public:
 	void onMouseMove(float x, float y);
 	/** CCursorController::RecalcCursorPos (F5718) */
 	void recalcCursorPos();
+	/** CCursorController::RecalcPos (F563E): the point of CGame::OnMouse* */
+	void recalcPos(int x, int y, float &gameX, float &gameY) const;
 	/** CCursorController::SetCursorPos (F5CA4): the OS pointer is not moved */
 	void setCursorPos(float x, float y);
 	void addCursorPos(float x, float y) { setCursorPos(_screenX + x, _screenY + y); }

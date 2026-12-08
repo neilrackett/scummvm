@@ -29,6 +29,7 @@
 #include "ngi/gameloader.h"
 #include "ngi/statics.h"
 #include "ngi/motion.h"
+#include "ngi/xmlnode.h"
 
 namespace NGI {
 
@@ -43,6 +44,22 @@ bool canInteractAny(GameObject *obj1, GameObject *obj2, int invId) {
 		sceneId = g_ngi->_currentScene->_sceneId;
 
 	InteractionController *intC = getGameLoaderInteractionController();
+
+	if (g_ngi->_gameVersion >= 201509) {
+		// no counterpart in the original: the interactions of the object are looked up by key like
+		// FindInteraction does, CanRun decides (D56, goes away with D02)
+		if (!obj2)
+			return false;
+		ObjectInteractions *entry = intC->findObjectInteractions(sceneId, (uint16)obj2->_id | (obj2->_copyId << 16));
+		if (!entry)
+			return false;
+		for (Interact *interact : entry->_interacts) {
+			if (interact->canRun())
+				return true;
+		}
+		return false;
+	}
+
 	for (InteractionController::InteractionList::iterator i = intC->_interactions.begin(); i != intC->_interactions.end(); ++i) {
 		Interact *intr = *i;
 
@@ -65,6 +82,11 @@ bool canInteractAny(GameObject *obj1, GameObject *obj2, int invId) {
 InteractionController::~InteractionController() {
 	Common::for_each(_interactions.begin(), _interactions.end(), Common::DefaultDeleter<Interact>());
 	removeMessageHandler(124, -1);
+}
+
+// CInteractionController::AddInteract(CXmlNode &, CScene *) (107BFC)
+void InteractionController::addInteract(const XmlNode &node, Scene *scene) {
+	addInteract(new Interact(scene, node, _cursor));
 }
 
 // CInteractionController::AddInteract(CInteract *) (107988)
@@ -208,12 +230,12 @@ bool InteractionController::handleInteraction(AniObject *subj, GameObject *obj, 
 				ani->_messageQueueId = 0;
 				ani->setStatic(cinter->_objectStaticId);
 			}
-			int xpos = cinter->_heroOffsetX + obj->_x;
-			int ypos = cinter->_heroOffsetY + obj->_y;
+			int xpos = cinter->_heroOffsetX + obj->pivotX();
+			int ypos = cinter->_heroOffsetY + obj->pivotY();
 
 			obj->setPicAniInfo(aniInfo);
 
-			if (abs(xpos - subj->_x) > 1 || abs(ypos - subj->_y) > 1) {
+			if (abs(xpos - subj->pivotX()) > 1 || abs(ypos - subj->pivotY()) > 1) {
 				debugC(0, kDebugPathfinding, "Calling makeQueue() at [%d, %d]", xpos, ypos);
 				mq = getSc2MctlCompoundBySceneId(g_ngi->_currentScene->_sceneId)->makeQueue(subj, xpos, ypos, 1, cinter->_heroStaticId, cinter->_heroMirror);
 				if (mq) {
@@ -325,7 +347,7 @@ bool InteractionController::handleInteraction(AniObject *subj, GameObject *obj, 
 		if (!inter->_messageQueue)
 			return false;
 
-		subj->setPos(inter->_heroOffsetX + obj->_x, inter->_heroOffsetY + obj->_y);
+		subj->setPos(inter->_heroOffsetX + obj->pivotX(), inter->_heroOffsetY + obj->pivotY());
 
 		mq = new MessageQueue(inter->_messageQueue, 0, 1);
 		mq->setObjectCopyForId(obj->_id, -1, obj->_copyId);
@@ -380,12 +402,12 @@ bool InteractionController::handleInteraction(AniObject *subj, GameObject *obj, 
 			ani->setStatic(inter->_objectStaticId);
 		}
 
-		int xpos = inter->_heroOffsetX + obj->_x;
-		int ypos = inter->_heroOffsetY + obj->_y;
+		int xpos = inter->_heroOffsetX + obj->pivotX();
+		int ypos = inter->_heroOffsetY + obj->pivotY();
 
 		obj->setPicAniInfo(aniInfo);
 
-		if (abs(xpos - subj->_x) > 1 || abs(ypos - subj->_y) > 1
+		if (abs(xpos - subj->pivotX()) > 1 || abs(ypos - subj->pivotY()) > 1
 				|| (inter->_heroStaticId != 0 && (subj->_statics == nullptr || subj->_statics->_staticsId != inter->_heroStaticId))) {
 			mq = getSc2MctlCompoundBySceneId(g_ngi->_currentScene->_sceneId)->startMove(subj, xpos, ypos, 1, inter->_heroStaticId, inter->_heroMirror);
 
@@ -506,6 +528,63 @@ Interact::Interact() {
 	_sceneId = -1;
 }
 
+// CInteract::CInteract(scene, node, cursor) (106010)
+Interact::Interact(Scene *scene, const XmlNode &node, int cursor) {
+	_objectId = 0;
+	_heroId = 0;
+	_objectStaticId = 0;
+	_cursorObjectId = 0;
+	_objectState2 = 0;
+	_objectState1 = 0;
+	_flags = 0;
+	_heroOffsetY = 0;
+	_heroOffsetX = 0;
+	_heroStaticId = 0;
+	_weight = 0;
+	_sceneId = scene->_sceneId;
+	ObjectIdList &ids = g_ngi->_gameProject->_objectIds;
+	if (*node.attrStr("hero", "")) {
+		_heroId = static_cast<int16>(ids.find(node.attrStr("hero", "")));
+		// the scenes exist: CGame::OnShow made them before CGame::LoadInteractions
+		const int heroSceneId = ids.find(node.attrStr("heroScene", ""));
+		Scene *heroScene = heroSceneId ? g_ngi->findScene(heroSceneId) : scene;
+		_hero = heroScene ? heroScene->findAniObjectById(_heroId, 0) : nullptr;
+		_heroOffsetX = static_cast<int>(node.attrFloat("x", 0.0f));
+		_heroOffsetY = static_cast<int>(node.attrFloat("y", 0.0f));
+		_heroStaticId = static_cast<int16>(ids.find(node.attrStr("heroStatic", "")));
+		_heroMirror = node.attrBool("heroMirror", false);
+	}
+	_copy = node.attrInt("copy", 0);
+	_objectId = static_cast<int16>(ids.find(node.attrStr("object", "")));
+	if (_objectId == 0)
+		debugC(1, kDebugXML, "Error during creating interact. Object not found.");
+	if (*node.attrStr("static", ""))
+		_objectStaticId = static_cast<int16>(ids.find(node.attrStr("static", "")));
+	_cursor = node.attrInt("cursor", cursor);
+	_actionName = node.attrStr("id", "");
+	_messageQueue = scene->addInteractionQueue(node, this);
+	Command *ended = new Command(0, kCmdMessage, 0, 0, 0, 0, 0, 0, 0, 0);
+	ended->_messageName = "INTERACT_ENDED";
+	ended->_args["msg"] = "INTERACT_ENDED";
+	ended->_args["param"] = _actionName;
+	ended->_excFlags = 2;
+	_messageQueue->addCommandToEnd(ended);
+	_weight = _weightOriginal = node.attrInt("ves", 0);
+	_activity = _activityOriginal = node.attrFloat("act", 1.0f);
+	_importance = _importanceOriginal = node.attrFloat("importance", 0.0f);
+	_flags = node.attrInt("flags", 0);
+	const Common::String item = node.attrStr("curor_obj_id", "");
+	if (!item.empty()) {
+		// ANY_OBJECT is 0xFFFF in the original, -2 here
+		if (item == "ANY_OBJECT")
+			_cursorObjectId = -2;
+		else
+			_cursorObjectId = static_cast<int16>(ids.find(item.c_str()));
+	}
+	if (node.checkChild("DESCRIPTION"))
+		_description = node.child("DESCRIPTION").attrStr("str", "");
+}
+
 Interact::~Interact() {
 	// the queue of an Android interaction belongs to its scene (CScene::AddInteractionQueue)
 	if (g_ngi->_gameVersion >= 201509)
@@ -601,8 +680,8 @@ bool Interact::canRun(GameObject *obj1, GameObject *obj2, int invId) {
 }
 
 bool Interact::isOverlapping(AniObject *subj, GameObject *obj) {
-	if (abs(_heroOffsetX + obj->_x - subj->_x) <= 1
-		&& abs(obj->_y + _heroOffsetY - subj->_y) <= 1) {
+	if (abs(_heroOffsetX + obj->pivotX() - subj->pivotX()) <= 1
+		&& abs(obj->pivotY() + _heroOffsetY - subj->pivotY()) <= 1) {
 		if (!_heroStaticId || (subj->_statics != nullptr && subj->_statics->_staticsId == _heroStaticId)) {
 			if (!_objectStaticId || !(_flags & 1))
 				return true;
@@ -615,6 +694,29 @@ bool Interact::isOverlapping(AniObject *subj, GameObject *obj) {
 		}
 	}
 	return false;
+}
+
+Entrance::Entrance() : _sceneId(0), _id(0), _queueId(0), _heroId(0), _scene(nullptr), _serializable(true), _flags(0), _title("empty"), _locale(false) {
+}
+
+Entrance::Entrance(int32 sceneId, int32 id, int32 queueId, int32 heroId)
+	: _sceneId(sceneId), _id(id), _queueId(queueId), _heroId(heroId), _scene(nullptr), _serializable(true), _flags(0), _title("empty"), _locale(false) {
+}
+
+Entrance::Entrance(Scene *scene)
+	: _sceneId(scene->_sceneId), _id(0), _queueId(0), _heroId(0), _scene(scene), _serializable(true), _flags(0), _title("empty"), _locale(false) {
+}
+
+// CEntrance::Init (120034)
+void Entrance::init(const XmlNode &node) {
+	// CGObject::Init (FE930), CGameObject::Init (EF26C)
+	_serializable = node.attrBool("serializable", true);
+	_id = g_ngi->_gameProject->_objectIds.find(node.attrStr("id", ""));
+	_flags = node.attrInt("flags", 0);
+	_title = node.attrStr("title", "empty");
+	_locale = node.attrBool("locale", false);
+	_queueId = g_ngi->_gameProject->_objectIds.find(node.attrStr("queue", ""));
+	_heroId = g_ngi->_gameProject->_objectIds.find(node.attrStr("hero", ""));
 }
 
 bool Entrance::load(MfcArchive &file) {
@@ -630,18 +732,10 @@ bool Entrance::load(MfcArchive &file) {
 }
 
 GameObject *Interact::getObject() const {
-	// findScene would load a scene that is not loaded
 	Scene *scene = g_ngi->findLoadedScene(_sceneId);
 	if (!scene)
 		return nullptr;
 	return scene->findVisibleObject(_objectId, _copy);
-}
-
-AniObject *Interact::getHero() const {
-	if (!_heroId)
-		return nullptr;
-	Scene *scene = g_ngi->findLoadedScene(_heroSceneId ? _heroSceneId : _sceneId);
-	return scene ? scene->findAniObjectById(_heroId, 0) : nullptr;
 }
 
 bool Interact::canBeRunNow(bool checkItem) const {
@@ -668,27 +762,44 @@ bool Interact::canBeRunNow(bool checkItem) const {
 	return true;
 }
 
+// CInteractionController::GetAllRunableInteractions (107420)
 void InteractionController::getAllRunnableInteractions(Scene *scene, Common::Array<Interact *> &result) {
 	result.clear();
+	if (!findSceneInteractions(scene->_sceneId))
+		return;
 
-	Common::Array<GameObject *> objects;
-	for (PictureObject *picture : scene->_pictureObjects)
-		objects.push_back(picture);
-	for (AniObject *ani : scene->_renderableAnis)
-		objects.push_back(ani);
-
-	for (GameObject *object : objects) {
+	Common::Array<GameObject *> renderables;
+	scene->getRenderables(renderables);
+	for (GameObject *object : renderables) {
 		// visible and not blocked (flag 4 of the object flags)
 		if (!(object->_flags & 4) || (object->_objectFlags & 4))
 			continue;
-		for (Interact *interaction : _interactions) {
-			if (interaction->_sceneId == scene->_sceneId && interaction->_objectId == object->_id && interaction->canBeRunNow())
-				result.push_back(interaction);
+		ObjectInteractions *entry = findObjectInteractions(scene->_sceneId, (uint16)object->_id);
+		if (!entry)
+			entry = findObjectInteractions(scene->_sceneId, (uint16)object->_id | (object->_copyId << 16));
+		if (!entry)
+			continue;
+		for (Interact *interact : entry->_interacts) {
+			if (interact->canBeRunNow())
+				result.push_back(interact);
 		}
 	}
 }
 
+// CInteractionController::FindInteraction(name, 0, 0) (106F58): scene, object, vector order
 Interact *InteractionController::findInteractionByName(const Common::String &name) {
+	if (g_ngi->_gameVersion >= 201509) {
+		for (const SceneInteractions &scene : _scenes) {
+			for (const ObjectInteractions &object : scene._objects) {
+				for (Interact *interaction : object._interacts) {
+					if (interaction->_actionName == name)
+						return interaction;
+				}
+			}
+		}
+		return nullptr;
+	}
+
 	for (Interact *interaction : _interactions) {
 		if (interaction->_actionName == name)
 			return interaction;
@@ -755,44 +866,47 @@ bool Interact::canRun() {
 }
 
 // CInteract::GetHeroPos (105A9E)
-Common::Point Interact::getHeroPos() {
+Vector2 Interact::getHeroPos() {
 	AniObject *hero = getHero();
 	if (!_heroId || !hero)
-		return Common::Point(0, 0);
+		return Vector2();
 
 	hero->stopMovement();
-	const Common::Point heroCenter = hero->getCenter();
+	const Vector2 heroCenter = hero->getCenterF();
 	const int heroStatics = hero->getStaticsId();
 	const bool heroMirror = (hero->_flags & 8) != 0;
 
 	GameObject *object = getObject();
-	Common::Point base;
+	Vector2 base;
+	base.x = 0.0f;
+	base.y = 0.0f;
 	if (object && object->_objtype == kObjTypeStaticANIObject) {
 		// the object goes into the statics of the interaction to take its center, then back
 		AniObject *ani = static_cast<AniObject *>(object);
 		ani->stopMovement();
 		const int oldStatics = ani->getStaticsId();
 		const bool oldMirror = (ani->_flags & 8) != 0;
-		const Common::Point oldCenter = ani->getCenter();
+		const Vector2 oldCenter = ani->getCenterF();
 		if (_objectStaticId && oldStatics != _objectStaticId)
 			ani->moveToStaticChain(_objectStaticId);
-		base = ani->getCenter();
+		base = ani->getCenterF();
 		ani->setStatic(oldStatics, oldMirror);
-		ani->setCenter(oldCenter);
+		ani->setCenterF(oldCenter.x, oldCenter.y);
 	} else if (object) {
-		base = object->getPosition();
+		base.x = object->_x;
+		base.y = object->_y;
 	}
 
 	hero->setStatic(_heroStaticId ? _heroStaticId : hero->getStaticsId(), _heroMirror);
 	// DEVIATION D39: the decompile uses SetPos and GetCenter (half a hero too far); the data say the
 	// point is the hero's center (scripts/ngi_interact_target_check.py), so SetCenter
-	hero->setCenter(Common::Point(base.x + _heroOffsetX, base.y + _heroOffsetY));
-	const Common::Point result = hero->getCenter();
-	debugC(2, kDebugInfo, "INFO t %u GetHeroPos %s: the object %d at %d,%d (statics %d), the hero at %d,%d size %d,%d, offset %d,%d, hero center %d,%d", g_system->getMillis(),
+	hero->setCenterF(base.x + _heroOffsetX, base.y + _heroOffsetY);
+	const Vector2 result = hero->getCenterF();
+	debugC(2, kDebugInfo, "INFO t %u GetHeroPos %s: the object %d at %g,%g (statics %d), the hero at %d,%d size %d,%d, offset %d,%d, hero center %g,%g", g_system->getMillis(),
 		_actionName.c_str(), _objectId, base.x, base.y, _objectStaticId, hero->getPosition().x, hero->getPosition().y, hero->getSize().x, hero->getSize().y, _heroOffsetX, _heroOffsetY,
 		result.x, result.y);
 	hero->setStatic(heroStatics, heroMirror);
-	hero->setCenter(heroCenter);
+	hero->setCenterF(heroCenter.x, heroCenter.y);
 	return result;
 }
 
@@ -822,13 +936,11 @@ void Interact::run(Scene *scene) {
 			// a running movement is stopped and restarted at its frame as the first command
 			const int curFrame = ani->getCurFrame();
 			Movement *movement = ani->_movement;
-			debugC(1, kDebugInfo, "INFO t %u INTERACTION %s: the movement %d of %d runs (frame %d of %d) at %d,%d, center %d,%d", g_system->getMillis(), _actionName.c_str(), movement->_id, ani->_id,
-				curFrame, (int)movement->_phases.size(), ani->_x, ani->_y, ani->getCenter().x, ani->getCenter().y);
+			debugC(1, kDebugInfo, "INFO t %u INTERACTION %s: the movement %d of %d runs (frame %d of %d) at %d,%d, center %g,%g", g_system->getMillis(), _actionName.c_str(), movement->_id, ani->_id,
+				curFrame, (int)movement->_phases.size(), ani->pivotX(), ani->pivotY(), ani->getCenterF().x, ani->getCenterF().y);
 			fromStatics = movement->_nextStatic->_staticsId;
 			const bool mirror = (ani->_flags & 8) != 0;
-			if (movement->_reverse)
-				warning("STUB/untested: CInteract::Run: a movement that plays backwards is stopped by the engine's StopMovementToPrev (the reverse flag of the original is not toggled)");
-			ani->stopMovementToPrev(false, true);
+			ani->stopMovementToPrev(false);
 			restart = new Command(ani->_id, kCmdStartMovement, movement->_id, 0, 0, 0, 1, 0, 0, 0);
 			restart->_param = ani->_copyId;
 			restart->_mirror = mirror;
@@ -839,8 +951,8 @@ void Interact::run(Scene *scene) {
 		}
 
 		MessageQueue *linked = ani->getLinkedMovements(fromStatics, _objectStaticId);
-		debugC(1, kDebugInfo, "INFO t %u INTERACTION %s runs: the object %d stands at %d,%d (center %d,%d) in the statics %d, wants %d, restart %d, %d linked movements", g_system->getMillis(),
-			_actionName.c_str(), ani->_id, ani->_x, ani->_y, ani->getCenter().x, ani->getCenter().y, ani->getStaticsId(), _objectStaticId, restart != nullptr, (int)linked->getCount());
+		debugC(1, kDebugInfo, "INFO t %u INTERACTION %s runs: the object %d stands at %d,%d (center %g,%g) in the statics %d, wants %d, restart %d, %d linked movements", g_system->getMillis(),
+			_actionName.c_str(), ani->_id, ani->pivotX(), ani->pivotY(), ani->getCenterF().x, ani->getCenterF().y, ani->getStaticsId(), _objectStaticId, restart != nullptr, (int)linked->getCount());
 		if (linked->getCount() != 0 || restart) {
 			MessageQueue *queue = scene->addInteractionQueue(linked, this);
 			if (restart)
@@ -888,9 +1000,17 @@ void Interact::stop() {
 
 // CInteract::Init (105A4C)
 void Interact::init() {
+	_weightOriginal = _weight;
+	_activityOriginal = _activity;
+	_importanceOriginal = _importance;
+}
+
+// CInteract::CleanXml (105534)
+void Interact::cleanXml() {
 	_weight = _weightOriginal;
 	_activity = _activityOriginal;
 	_importance = _importanceOriginal;
+	_runnableTime = 0;
 }
 
 // CInteract::OnUpdate (105D00)
@@ -1013,12 +1133,10 @@ bool InteractionController::tryStartInteract(Scene *scene, Interact *interact) {
 	return true;
 }
 
-// CInteractionController::FindImportantInteraction (107330): highest importance in the scene
-Interact *InteractionController::findImportantInteraction(Scene *scene) {
-	if (!findSceneInteractions(scene->_sceneId))
-		return nullptr;
-	Interact *result = nullptr;
-	float importance = 0.0f;
+// the CScene +176 list in 201509, the objects of the scene by kind before
+static Common::Array<GameObject *> sceneObjects(Scene *scene) {
+	if (g_ngi->_gameVersion >= 201509)
+		return scene->_renderables;
 	Common::Array<GameObject *> objects;
 	for (PictureObject *picture : scene->_pictureObjects)
 		objects.push_back(picture);
@@ -1026,6 +1144,16 @@ Interact *InteractionController::findImportantInteraction(Scene *scene) {
 		objects.push_back(picture);
 	for (AniObject *ani : scene->_renderableAnis)
 		objects.push_back(ani);
+	return objects;
+}
+
+// CInteractionController::FindImportantInteraction (107330): highest importance in the scene
+Interact *InteractionController::findImportantInteraction(Scene *scene) {
+	if (!findSceneInteractions(scene->_sceneId))
+		return nullptr;
+	Interact *result = nullptr;
+	float importance = 0.0f;
+	Common::Array<GameObject *> objects = sceneObjects(scene);
 	for (GameObject *object : objects) {
 		// shown and hit when on the screen (IsOnScreen, vtable slot 32) and not blocked (flag 4 of +8)
 		if (!(object->_flags & 4) || !object->isOnScreen(scene) || (object->_objectFlags & 4))
@@ -1056,13 +1184,7 @@ void InteractionController::getAllImportantInteractions(Scene *scene, Common::Ar
 	result.clear();
 	if (!findSceneInteractions(scene->_sceneId))
 		return;
-	Common::Array<GameObject *> objects;
-	for (PictureObject *picture : scene->_pictureObjects)
-		objects.push_back(picture);
-	for (PictureObject *picture : scene->_roamingPictures)
-		objects.push_back(picture);
-	for (AniObject *ani : scene->_renderableAnis)
-		objects.push_back(ani);
+	Common::Array<GameObject *> objects = sceneObjects(scene);
 	for (GameObject *object : objects) {
 		if (!(object->_flags & 4) || !object->isOnScreen(scene) || (object->_objectFlags & 4))
 			continue;
@@ -1140,10 +1262,41 @@ void InteractionController::stoppedAllInteractions(Scene *scene) {
 	}
 }
 
-// CInteractionController::Init (108054): the quest files (InitFromFile) are not in the game data
+// CInteractionController::Create (105D6C)
+void InteractionController::create(const XmlNode &node) {
+	_cursor = node.attrInt("cursor", 1);
+	for (uint i = 0; i < node.childCount(); i++) {
+		if (node[i].name() == "FILE")
+			_files.push_back(node[i].attrStr("name", ""));
+	}
+}
+
+// CInteractionController::InitFromFile (107CB0)
+void InteractionController::initFromFile(const Common::String &name) {
+	warning("STUB/untested: CInteractionController::InitFromFile %s (the quest files are not in the game data)", name.c_str());
+}
+
+// CInteractionController::Init (108054)
 void InteractionController::init() {
-	for (Interact *interact : _interactions)
-		interact->init();
+	for (const Common::String &name : _files)
+		initFromFile(name);
+	for (SceneInteractions &scene : _scenes) {
+		for (ObjectInteractions &object : scene._objects) {
+			for (Interact *interact : object._interacts)
+				interact->init();
+		}
+	}
+}
+
+// CInteractionController::CleanXml (1056E4)
+void InteractionController::cleanXml() {
+	for (SceneInteractions &scene : _scenes) {
+		for (ObjectInteractions &object : scene._objects) {
+			for (Interact *interact : object._interacts)
+				interact->cleanXml();
+		}
+	}
+	_enabled = true;
 }
 
 // CInteractionController::SetVes (106DC8): the first interaction with the name

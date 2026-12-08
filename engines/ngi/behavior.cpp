@@ -25,6 +25,7 @@
 #include "ngi/behavior.h"
 #include "ngi/statics.h"
 #include "ngi/messages.h"
+#include "ngi/xmlnode.h"
 
 namespace NGI {
 
@@ -43,8 +44,19 @@ void BehaviorController::clear() {
 	_music.clear();
 }
 
-void BehaviorController::addSound(const BehaviorSound &sound, bool music) {
-	(music ? _music : _sounds).push_back(sound);
+// CBehaviorController::CBehaviorController (F4C0C)
+BehaviorController::BehaviorController(Scene *scene, const XmlNode &node) : _scene(scene), _isActive(true) {
+	for (uint i = 0; i < node.childCount(); i++) {
+		const XmlNode &child = node[i];
+		if (child.name() == "BHVR_ANI") {
+			_behaviors.push_back(BehaviorAni(scene, child));
+		} else if (child.name() == "BHVR_SOUND" || child.name() == "BHVR_MUSIC") {
+			// some scenes keep an unfinished entry with an empty id: it never plays (percent 0)
+			if (!*child.attrStr("id", ""))
+				continue;
+			(child.name() == "BHVR_MUSIC" ? _music : _sounds).push_back(BehaviorSound(scene, child));
+		}
+	}
 }
 
 void BehaviorController::enableAllMusic() {
@@ -60,13 +72,29 @@ void BehaviorController::disableAllMusic() {
 	}
 }
 
-BehaviorAni &BehaviorController::addAni(int16 objectId, int16 sceneId, int flags) {
-	_behaviors.push_back(BehaviorAni());
-	BehaviorAni &behavior = _behaviors.back();
-	behavior._objectId = objectId;
-	behavior._sourceSceneId = sceneId;
-	behavior._flags = flags;
-	return behavior;
+// CBehaviorAni::CBehaviorAni (F49EC)
+BehaviorAni::BehaviorAni(Scene *scene, const XmlNode &node) {
+	clear();
+	const ObjectIdList &ids = g_ngi->_gameProject->_objectIds;
+	_flags = node.attrInt("flags", 0);
+	_sourceSceneId = scene->_sceneId;
+	if (*node.attrStr("scene", ""))
+		_sourceSceneId = static_cast<int16>(ids.find(node.attrStr("scene", "")));
+	_objectId = static_cast<int16>(ids.find(node.attrStr("id", "")));
+	for (uint i = 0; i < node.childCount(); i++) {
+		const XmlNode &child = node[i];
+		if (child.name() != "BHVR_MOVE")
+			continue;
+		// an empty static is an unfinished entry (id 0, percent 0): it never starts
+		BehaviorMove &move = addMove(static_cast<int16>(ids.find(child.attrStr("static", ""))));
+		move._movementId = static_cast<int16>(ids.find(child.attrStr("id", "")));
+		move._queueId = static_cast<int16>(ids.find(child.attrStr("queue", "")));
+		move._delay = child.attrInt("delay", 0);
+		move._percent = child.attrInt("percent", 0);
+		if (!child.attrBool("enable", true))
+			move._flags |= 1;
+		move._mirror = child.attrBool("mirror", false);
+	}
 }
 
 BehaviorMove &BehaviorAni::addMove(int16 staticsId) {
@@ -80,7 +108,8 @@ BehaviorMove &BehaviorAni::addMove(int16 staticsId) {
 	return moves.back();
 }
 
-void BehaviorController::onShow(Scene &scene) {
+// The behaviors find their animations by id (the original looks them up when needed)
+void BehaviorController::attachAnimations(Scene &scene) {
 	_scene = &scene;
 	for (BehaviorAni &behavior : _behaviors) {
 		AniObject *ani = scene.findAniObjectById(behavior._objectId, 0);
@@ -89,9 +118,13 @@ void BehaviorController::onShow(Scene &scene) {
 		if (behavior._ani != ani) {
 			behavior._ani = ani;
 			behavior._activeMove = nullptr;
-			behavior._elapsed = 0;
+			behavior.resetTimer();
 		}
 	}
+}
+
+void BehaviorController::onShow(Scene &scene) {
+	attachAnimations(scene);
 	if (scene._putPrev) // CBehaviorController::OnShow: music only for a replacing scene (+37 == 0)
 		return;
 	for (int i = 0; i < g_ngi->_currSoundListCount; ++i) {
@@ -128,49 +161,100 @@ void BehaviorAni::stop(Scene *scene, bool stopQueues) {
 		return;
 	}
 	_activeMove = nullptr;
-	_elapsed = 0; // CBehaviorAni::ResetTimerForItem
+	resetTimer();
 }
 
-// CBehaviorAni::Update: the move queue runs in the behavior's scene (not the current one)
-bool BehaviorAni::update(uint32 elapsed, Scene *scene) {
+// CBehaviorAni::Update (F3110)
+bool BehaviorAni::update(uint32 elapsed, Scene *scene, bool behavered) {
 	if (!_ani)
 		return false;
-	if (_activeMove) {
-		if (_activeMove->_movementId) {
-			if (_ani->_movement && _ani->_movement->_id == _activeMove->_movementId)
-				return false;
-		} else {
-			// the queue of the move is a queue of the scene: the move is over when it is stopped
-			const MessageQueue *queue = scene->findMessageQueue(_activeMove->_queueId);
-			if (queue && queue->_state != 0)
-				return false;
-		}
-		_activeMove = nullptr;
-		return false;
-	}
-	// CBehaviorAni::CanMove (F2FC4): standing, visible, no queue; the behavior flags add conditions
-	if (_ani->_movement || !_ani->_statics || !(_ani->_flags & 4) || _ani->_queue)
-		return false;
-	if ((_flags & 1) && scene->isQueuesProcessed(true))
-		return false;
-
-	_elapsed += elapsed;
-	for (const BehaviorAnim &anim : _behaviorAnims) {
-		if (anim._staticsId != _ani->_statics->_staticsId)
-			continue;
-		for (const BehaviorMove &move : anim._behaviorMoves) {
-			if (move._mirror != ((_ani->_flags & 8) != 0) || !move.canStart(_elapsed, 99))
-				continue;
-			const bool started = move._movementId ? _ani->startMovement(move._movementId, 0, -1) :
-					runQueueByIdWithAni(_ani, move._queueId, kBehaviorQueue, scene);
-			if (started) {
-				_elapsed = 0;
-				_activeMove = &move;
-				return true;
+	if (canMove(scene, behavered)) {
+		for (BehaviorAnim &anim : _behaviorAnims) {
+			for (BehaviorMove &move : anim._behaviorMoves) {
+				move._timer += elapsed;
+				if (tryStartMove(anim._staticsId, move, scene)) {
+					resetTimer();
+					_activeMove = &move;
+					return true;
+				}
 			}
+		}
+	} else if (_activeMove) {
+		if (_activeMove->_movementId) {
+			if (!_ani->_movement || _ani->_movement->_id != _activeMove->_movementId)
+				_activeMove = nullptr;
+		} else if (_activeMove->_queueId) {
+			const MessageQueue *queue = scene->findMessageQueue(_activeMove->_queueId);
+			if (queue && queue->_state == 0)
+				_activeMove = nullptr;
 		}
 	}
 	return false;
+}
+
+// CBehaviorAni::CanMove (F2FC4)
+bool BehaviorAni::canMove(Scene *scene, bool behavered) const {
+	if (_ani->_queue)
+		return false;
+	bool result = !_ani->_movement && (_ani->_flags & 4);
+	if (_flags & 1)
+		result &= !scene->isQueuesProcessed(true);
+	if (_flags & 2)
+		result &= !scene->isTalked(0);
+	if (_flags & 12) {
+		static bool warnedUntested = false;
+		if (!warnedUntested)
+			warning("STUB/untested: CBehaviorAni::CanMove flags 4 and 8 (no data of the game uses them)");
+		warnedUntested = true;
+	}
+	if (_flags & 4)
+		result &= !behavered;
+	if (_flags & 8)
+		result &= !scene->isAnyoneMoves();
+	return _activeMove ? false : result;
+}
+
+// CBehaviorAni::TryStartMove (F306E)
+bool BehaviorAni::tryStartMove(int staticsId, const BehaviorMove &move, Scene *scene) {
+	if (!move.isEnabled() || move._timer < (uint32)move._delay)
+		return false;
+	const int curStatics = _ani->_statics ? _ani->_statics->_staticsId : 0;
+	if (curStatics != staticsId || move._mirror != ((_ani->_flags & 8) != 0))
+		return false;
+	if (!move._percent || g_ngi->_rnd.getRandomNumber(99) > move._percent)
+		return false;
+	if (move._movementId) {
+		_ani->startMovement(move._movementId, 0, -1);
+		return true;
+	}
+	if (move._queueId) {
+		runQueueByIdWithAni(_ani, move._queueId, kBehaviorQueue, scene);
+		return true;
+	}
+	return false;
+}
+
+// CBehaviorAni::IsBehavered (F2F88)
+bool BehaviorAni::isBehavered() const {
+	return (_flags & 4) && _activeMove;
+}
+
+// CBehaviorAni::ResetTimer (F2DE0)
+void BehaviorAni::resetTimer() {
+	for (BehaviorAnim &anim : _behaviorAnims) {
+		for (BehaviorMove &move : anim._behaviorMoves)
+			move._timer = 0;
+	}
+}
+
+// CBehaviorSound::CBehaviorSound (F3850)
+BehaviorSound::BehaviorSound(Scene *, const XmlNode &node) {
+	_soundId = static_cast<uint16>(g_ngi->_gameProject->_objectIds.find(node.attrStr("id", "")));
+	_delay = node.attrInt("delay", 0);
+	_percent = node.attrInt("percent", 0);
+	_elapsed = 0;
+	_loop = node.attrInt("flags", 0) != 0;
+	_enabled = node.attrBool("enable", true);
 }
 
 bool BehaviorSound::update(uint32 elapsed) {
@@ -257,6 +341,39 @@ void BehaviorController::onStartQueue() {
 	}
 }
 
+// CBehaviorController::OnStartTalk (F3542), CBehaviorAni::OnStartTalk (F304A): flag 2 stops
+void BehaviorController::onStartTalk() {
+	for (BehaviorAni &beh : _behaviors) {
+		if (beh._flags & 2)
+			beh.stop(_scene, true);
+	}
+}
+
+// CBehaviorController::IsBehaveredAni (F34E8)
+bool BehaviorController::isBehaveredAni() const {
+	for (const BehaviorAni &beh : _behaviors) {
+		if (beh.isBehavered())
+			return true;
+	}
+	return false;
+}
+
+// CBehaviorController::ResetTimer (F3586)
+void BehaviorController::resetTimer(int id) {
+	for (BehaviorAni &beh : _behaviors) {
+		if (beh._ani && beh._ani->_id == id)
+			beh.resetTimer();
+	}
+	for (BehaviorSound &sound : _sounds) {
+		if (sound._soundId == id)
+			sound._elapsed = 0;
+	}
+	for (BehaviorSound &track : _music) {
+		if (track._soundId == id)
+			track._elapsed = 0;
+	}
+}
+
 bool BehaviorController::update(uint32 elapsed) {
 	if (!_isActive)
 		return false;
@@ -266,7 +383,7 @@ bool BehaviorController::update(uint32 elapsed) {
 	debugC(6, kDebugBehavior, "BehaviorController::update()");
 	for (BehaviorAni &beh : _behaviors) {
 		if (timedBehaviors) {
-			changed |= beh.update(elapsed, _scene);
+			changed |= beh.update(elapsed, _scene, isBehaveredAni());
 			continue;
 		}
 
@@ -400,12 +517,22 @@ void BehaviorController::enableAllQueuesForAni(AniObject *ani, int flag) {
 	for (uint i = 0; i < _behaviors.size(); i++) {
 		BehaviorAni &beh = _behaviors[i];
 
-		if (ani == beh._ani) {
-			if (flag)
-				beh._flags &= 0xfffffffe;
-			else
-				beh._flags |= 1;
+		if (ani != beh._ani)
+			continue;
+		if (g_ngi->_gameVersion >= 201509) {
+			// CBehaviorAni::EnableAllQueues (F3314): every move that has a queue
+			for (BehaviorAnim &anim : beh._behaviorAnims) {
+				for (BehaviorMove &move : anim._behaviorMoves) {
+					if (move._queueId)
+						move.setEnabled(flag != 0);
+				}
+			}
+			continue;
 		}
+		if (flag)
+			beh._flags &= 0xfffffffe;
+		else
+			beh._flags |= 1;
 	}
 }
 
@@ -451,7 +578,6 @@ void BehaviorAni::clear() {
 	_flags = 0;
 	_subIndex = 0;
 	_animsCount = 0;
-	_elapsed = 0;
 	_activeMove = nullptr;
 	_behaviorAnims.clear();
 }

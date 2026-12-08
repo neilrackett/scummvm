@@ -43,7 +43,11 @@ static const DebugChannelDef debugFlagList[] = {
 	{NGI::kDebugInfo, "info", "Log the state of Dude (movement, phase, position) whenever it changes"},
 	{NGI::kDebugFast, "fast", "Six times faster game, for test runs"},
 	{NGI::kDebugSkipIntro, "skipIntro", "Starts without the initial tutorial (the Skip button of it is pressed at the start)"},
-	{NGI::kDebugNoRandom, "noRandom", "Repeatable runs for tests: fixed random seed, fixed update steps, no cursor, --start-movie=freeze=N stops the updates"},
+	{NGI::kDebugNoRandom, "noRandom", "Repeatable runs for tests: fixed random seed, fixed update steps, no cursor in the Windows games, --start-movie=freeze=N stops the updates"},
+	{NGI::kDebugSplash, "splash", "Shows the start screen (logos, progress bar) with --boot-param too"},
+	{NGI::kDebugFrameTimes, "frametimes", "Logs the time of every pass of the main loop and of its parts, HITCH lines and a summary"},
+	{NGI::kDebugClock, "clock", "Logs the game time (CLOCK t MS) at the start of every pass: the headless tests time the log lines with it"},
+	{NGI::kDebugSaxLoad, "saxload", "Loads the XML scenes with the SAX parser instead of Scene::initFromDocument (CScene::Init), D14 step 13, goes with 13e"},
 	DEBUG_CHANNEL_END
 };
 
