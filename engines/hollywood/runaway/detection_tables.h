@@ -47,11 +47,47 @@
 		ADGF_UNSTABLE,
 		GUIO2(GUIO_NOMIDI, GAMEOPTION_RESTORED_CONTENT)
 	},
+	// English CD release
+	{
+		"runaway",
+		"CD",
+		AD_ENTRY3s("data1.hdr", "2e59c0d6f67cf9ae0749a26de6818c75", 14311,
+			"data2.ps", "8aa07584175fc9d28c1aff5fa5f93a5f", 7340291,
+			"RESOURCE.B02", "088b730c4be3dfb4ac7c38e1fc215ef7", 8161628),
+		Common::EN_ANY,
+		Common::kPlatformWindows,
+		ADGF_UNSTABLE,
+		GUIO2(GUIO_NOMIDI, GAMEOPTION_RESTORED_CONTENT)
+	},
+	// English DVD release, with Bink movies
+	{
+		"runaway",
+		"DVD",
+		AD_ENTRY3s("data1.hdr", "e203b65d5b5f10fedb745ae6fa1dfa38", 14414,
+			"data2.ps", "8aa07584175fc9d28c1aff5fa5f93a5f", 7340291,
+			"RESOURCE.B02", "486eace90c76d8772d751a879466cc39", 8352653),
+		Common::EN_ANY,
+		Common::kPlatformWindows,
+		ADGF_UNSTABLE,
+		GUIO2(GUIO_NOMIDI, GAMEOPTION_RESTORED_CONTENT)
+	},
 	// Spanish DVD release, with Bink movies.
 	{
 		"runaway",
 		"DVD",
 		AD_ENTRY3s("RESOURCE.000", "7484159230d1a921bda9927be4bd54ca", 110312901,
+			"RESOURCE.003", "8aa07584175fc9d28c1aff5fa5f93a5f", 7340291,
+			"RESOURCE.B02", "486eace90c76d8772d751a879466cc39", 8352653),
+		Common::ES_ESP,
+		Common::kPlatformWindows,
+		ADGF_UNSTABLE,
+		GUIO2(GUIO_NOMIDI, GAMEOPTION_RESTORED_CONTENT)
+	},
+	// Spanish FX DVD release; the free FX digital release from 2020 has the same files (bug #17528).
+	{
+		"runaway",
+		"DVD",
+		AD_ENTRY3s("RESOURCE.000", "0abe6feb35ca8730ae2b856d250f474e", 110312901,
 			"RESOURCE.003", "8aa07584175fc9d28c1aff5fa5f93a5f", 7340291,
 			"RESOURCE.B02", "486eace90c76d8772d751a879466cc39", 8352653),
 		Common::ES_ESP,
