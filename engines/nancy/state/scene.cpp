@@ -1621,9 +1621,10 @@ bool Scene::applyPlayerCharacter(uint characterIndex) {
 		const ScriptBootData *boot = (const ScriptBootData *)g_nancy->getEngineData("ScriptBootData");
 		assert(boot);
 
+		const uint outgoingIndex = g_nancy->getPlayerCharacter();
 		ScriptBootData::Player outgoing;
-		if (g_nancy->getPlayerCharacter() < boot->players.size()) {
-			outgoing = boot->players[g_nancy->getPlayerCharacter()];
+		if (outgoingIndex < boot->players.size()) {
+			outgoing = boot->players[outgoingIndex];
 		}
 
 		if (!g_nancy->setPlayerCharacter(characterIndex)) {
@@ -1637,7 +1638,10 @@ bool Scene::applyPlayerCharacter(uint characterIndex) {
 
 			beginPlayerScript(outgoing.leaveSceneName);
 
-			// TODO: Take the journal entries and the tasks of the outgoing character down
+			// The new character gets a UI of their own, without the journal
+			// entries and the tasks of the outgoing one, e.g. the task of the
+			// tutorial in Nancy21
+			Script::hidePlayerEntries(outgoingIndex);
 			Script::showPlayerEntries();
 
 			if (characterIndex < boot->players.size()) {
@@ -1744,7 +1748,7 @@ void Scene::synchronize(Common::Serializer &ser) {
 
 #ifdef ENABLE_NANCY_V4
 	if (ser.isSaving() && _scriptScene) {
-		_scriptScene->onSave();
+		_scriptScene->onSave(g_nancy->getSaveName());
 	}
 #endif
 
@@ -2417,7 +2421,13 @@ void Scene::loadScriptedScene(bool fromSaveFile) {
 	_viewport.setViewTransform(_streams.getViewTransform(SceneStreamManager::getMainStreamName()));
 
 	if (hasBackground) {
-		_viewport.loadVideo(_sceneState.summary.videoFile, _sceneState.currentScene.frameID, 0, kPanNone, kLargeVideoFormat);
+		// A frame the background doesn't have is ignored. Nancy22 scene 2917 goes
+		// back to the frame a scene before it left in its variables, so it asks
+		// for frame 5 of scene 2903, which has one.
+		_viewport.loadVideo(_sceneState.summary.videoFile, 0, 0, kPanNone, kLargeVideoFormat);
+		if (_sceneState.currentScene.frameID != 0 && _sceneState.currentScene.frameID < _viewport.getFrameCount()) {
+			_viewport.setFrame(_sceneState.currentScene.frameID);
+		}
 	}
 
 	// Turning around in a scene is up to its summary
@@ -2663,6 +2673,9 @@ void Scene::run() {
 		UI::NDUI::Manager::Request request = _ndui->takeRequest();
 		switch (request.type) {
 		case UI::NDUI::Manager::kRequestNewGame:
+			// A new game stops every sound, like loading one does. Nancy22's credits
+			// start one when clicked, while their music plays.
+			g_nancy->_sound->stopAllSounds();
 			setDestroyOnExit();
 			g_nancy->setState(NancyState::kScene);
 			return;
@@ -3121,8 +3134,15 @@ void Scene::handleInput() {
 		getClock()->handleInput(input);
 	}
 
-	// The streams in front of the main one get the input first, and may keep it
+	// The streams in front of the main one get the input first, and may keep it.
+	// From Dossier2 on, the records of all streams get it in one order by z,
+	// once the viewport picked its cursor.
+#ifdef ENABLE_NANCY_V4
+	const bool hasScriptInputOrder = _scriptScene && g_nancy->getGameType() >= kGameTypeNancyDossier2;
+	const bool isInputCaptured = hasScriptInputOrder ? _streams.hasCapturingStream() : _streams.handleInput(input, true);
+#else
 	const bool isInputCaptured = _streams.handleInput(input, true);
+#endif
 
 	if (!cameraActive && !isInputCaptured) {
 		_viewport.handleInput(input);
@@ -3135,6 +3155,11 @@ void Scene::handleInput() {
 		g_nancy->_sound->recalculateSoundEffects();
 	}
 
+#ifdef ENABLE_NANCY_V4
+	if (hasScriptInputOrder) {
+		_streams.handleScriptInput(input);
+	} else
+#endif
 	if (!cameraActive && !isInputCaptured) {
 #ifdef ENABLE_NANCY_V4
 		if (_scriptScene) {

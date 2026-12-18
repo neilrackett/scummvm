@@ -90,7 +90,7 @@ SceneContext::~SceneContext() {
 
 	UI::NDUI::Manager *ui = _makesUI ? NancySceneState.getNDUI() : nullptr;
 	if (ui) {
-		ui->clearPanels();
+		ui->removePanels(this);
 	}
 
 	for (Record *record : _records) {
@@ -176,7 +176,8 @@ bool SceneContext::load() {
 		return false;
 	}
 
-	if (_makesUI) {
+	// Other scenes can add panels of their own
+	if (_makesUI && _streamName.equalsIgnoreCase(State::SceneStreamManager::getUIStreamName())) {
 		NancySceneState.onScriptedUILoaded();
 	}
 
@@ -370,11 +371,11 @@ void SceneContext::end() {
 	// game is saved. The cryptograms of Nancy20 scene 5298 keep their letters
 	// that way. Before Nancy20, a function of the scene can do it instead.
 	if (g_nancy->getGameType() < kGameTypeNancy20) {
-		onSave();
+		onSave(Common::String());
 	} else {
 		const Common::Array<Record *> records = _records;
 		for (Record *record : records) {
-			record->onSave();
+			record->onSave(Common::String());
 		}
 	}
 
@@ -384,7 +385,7 @@ void SceneContext::end() {
 }
 
 // A scene that has a function for it runs that in place of its records
-void SceneContext::onSave() {
+void SceneContext::onSave(const Common::String &saveName) {
 	if (callSceneFunction("OnSave", 0)) {
 		return;
 	}
@@ -392,7 +393,7 @@ void SceneContext::onSave() {
 	// A record can make others, or take some down, while it stores its state
 	const Common::Array<Record *> records = _records;
 	for (Record *record : records) {
-		record->onSave();
+		record->onSave(saveName);
 	}
 }
 
@@ -755,9 +756,17 @@ void SceneContext::handleInput(NancyInput &input) {
 		}
 	}
 
+	Common::Array<KeyEvent> keyEvents;
+	takeKeyEvents(input, keyEvents);
+	for (const KeyEvent &keyEvent : keyEvents) {
+		sendKeyEvent(keyEvent.event, keyEvent.key);
+	}
+}
+
+void SceneContext::takeKeyEvents(const NancyInput &input, Common::Array<KeyEvent> &events) {
 	// The keys that went down last frame have no release of their own
 	for (Common::KeyCode key : _pressedKeys) {
-		sendKeyEvent(kEventKeyUp, key);
+		events.push_back({ kEventKeyUp, key });
 	}
 
 	_pressedKeys.clear();
@@ -767,17 +776,17 @@ void SceneContext::handleInput(NancyInput &input) {
 		const bool wasHeld = (_heldMoveKeys & moveKey.input) != 0;
 
 		if (isHeld && !wasHeld) {
-			sendKeyEvent(kEventKeyDown, moveKey.key);
+			events.push_back({ kEventKeyDown, moveKey.key });
 		} else if (!isHeld && wasHeld) {
-			sendKeyEvent(kEventKeyUp, moveKey.key);
+			events.push_back({ kEventKeyUp, moveKey.key });
 		}
 	}
 
 	_heldMoveKeys = input.input;
 
 	for (const Common::KeyState &key : input.otherKbdInput) {
-		sendKeyEvent(kEventKeyDown, key.keycode);
-		sendKeyEvent(kEventKey, key.keycode);
+		events.push_back({ kEventKeyDown, key.keycode });
+		events.push_back({ kEventKey, key.keycode });
 		_pressedKeys.push_back(key.keycode);
 	}
 }

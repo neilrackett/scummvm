@@ -28,12 +28,16 @@ namespace NGI {
 
 class Sound;
 
-/** CSoundManager (CSingleton, NGIEngine::_soundManager): all scene sounds, self-registering */
+/** CSoundManager (NGIEngine::_soundManager): the sounds of XML projects by id, owned by it */
 class SoundManager {
 public:
-	void addSound(Sound *sound);
+	~SoundManager();
+	/** false: the id is known already, the sound was deleted */
+	bool addSound(Sound *sound);
 	void removeSound(Sound *sound);
 
+	/** the sounds in the order of their ids (the debug tools list them) */
+	const Common::Array<Sound *> &getSounds() const { return _sounds; }
 	/** the sound of the id (CSoundManager +8 is a map by id): null for an unknown one */
 	Sound *getSound(int id) const;
 	/** CSoundManager::Play (1253E8): CSound::Play of the sound, nothing for an unknown id */
@@ -42,6 +46,10 @@ public:
 	void playInScene(int sceneId, int soundId, int loop, float volume, float pan, int creator);
 	/** CSoundManager::IsPlayed (12519E): runs or is paused, in the scene if given */
 	bool isPlayed(int soundId, int sceneId) const;
+	/** CSoundManager::IsPaused (1251D0) */
+	bool isPaused(int soundId, int sceneId) const;
+	/** CSoundManager::GetCurrentMusId (124F14): the playing music of the lowest id, or 0 */
+	int getCurrentMusId() const;
 	/** CSoundManager::Stop (125202), Pause (12522C), Resume (125256) */
 	void stop(int soundId);
 	void pause(int soundId);
@@ -55,8 +63,10 @@ public:
 	void resumeAll();
 	void pauseInScene(int sceneId);
 	void resumeInScene(int sceneId);
+	void resumeMusicInScene(int sceneId);
 	void stopInScene(int sceneId);
 	void stopAll();
+	void stopByCreator(int creator);
 	/** CSoundManager::StopAllSoundsByFlag: the sounds whose flags equal `flags` */
 	void stopAllSoundsByFlag(int flags);
 	/** CSoundManager::Attenuate (12513C): the sounds that play get the volume of the settings again */
@@ -65,7 +75,7 @@ public:
 	void attenuateByFlag(int flags);
 
 private:
-	Common::Array<Sound *> _sounds;
+	Common::Array<Sound *> _sounds; // +8: the map by id, kept in id order
 };
 
 } // End of namespace NGI

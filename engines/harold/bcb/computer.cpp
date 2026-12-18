@@ -23,6 +23,7 @@
 #include "common/endian.h"
 #include "common/events.h"
 #include "common/ptr.h"
+#include "common/stream.h"
 #include "common/system.h"
 #include "graphics/screen.h"
 #include "graphics/surface.h"
@@ -30,6 +31,7 @@
 #include "harold/bcb/bcb.h"
 #include "harold/bcb/script.h"
 #include "harold/bcb/static_data.h"
+#include "image/pict.h"
 
 namespace BCB {
 
@@ -38,18 +40,24 @@ static const int kComputerCompositeTransitionTop = 36;
 static const int kComputerCompositeTransitionRight = 606;
 static const int kComputerCompositeTransitionBottom = 444;
 
-struct BCBEngine::PreparedComputerCard {
-	const char *path = nullptr;
-	int disc = 0;
-	Common::ScopedPtr<Graphics::Surface, Graphics::SurfaceDeleter> bitmap;
-};
-
 const Graphics::Surface *BCBEngine::getComputerBitmap() {
-	if (!_computerBitmap) {
-		_computerBitmap = loadBitmap("256com.bmp");
-		if (_computerBitmap && _selectedTextLanguagePackageAvailable)
-			applyTranslatedComputerButtons(*_computerBitmap, _textTranslation);
+	if (_computerBitmap)
+		return _computerBitmap;
+
+	Common::String path;
+	Common::ScopedPtr<Common::SeekableReadStream> stream(createDiscImageReadStream(_activeMediaDiscNumber, "pict/comp/pcom.pic", path, true));
+	if (!stream)
+		stream.reset(createProgramReadStream("PCOM.PIC"));
+	if (stream) {
+		Image::PICTDecoder decoder;
+		if (decoder.loadStream(*stream) && decoder.getSurface() && decoder.getSurface()->format.bytesPerPixel > 1)
+			_computerBitmap = decoder.getSurface()->convertTo(g_system->getScreenFormat());
 	}
+	_preferComputerPict = _computerBitmap != nullptr;
+	if (!_computerBitmap)
+		_computerBitmap = loadBitmap("256com.bmp");
+	if (_computerBitmap && _textTranslation.packageArchive)
+		applyTranslatedComputerButtons(*_computerBitmap, _textTranslation);
 	return _computerBitmap;
 }
 
@@ -83,7 +91,7 @@ bool BCBEngine::showComputerScreen() {
 		return false;
 
 	_screen->copyRectToSurface(computer->getPixels(), computer->pitch, 0, 0, MIN<int>(computer->w, 640), MIN<int>(computer->h, 480));
-	_currentDisplayState = 4;
+	_currentDisplayState = kDisplayComputer;
 	return true;
 }
 
@@ -288,12 +296,12 @@ void BCBEngine::drawComputerConditionalChoiceControls(const ButtonControlRecord 
 }
 
 Graphics::Surface *BCBEngine::loadComputerDetailBitmap(const char *path) {
-	if (_preparedComputerCard && _preparedComputerCard->bitmap &&
-		_preparedComputerCard->disc == _activeMediaDiscNumber && !strcmp(_preparedComputerCard->path, path))
-		return _preparedComputerCard->bitmap.release();
+	if (_preparedComputerCard.bitmap &&
+		_preparedComputerCard.disc == _activeMediaDiscNumber && !strcmp(_preparedComputerCard.path, path))
+		return _preparedComputerCard.bitmap.release();
 
 	Graphics::Surface *bitmap = loadDiscBitmap(path);
-	if (bitmap && _gameDescription->desc.language == Common::JA_JPN && _selectedTextLanguagePackageAvailable)
+	if (bitmap && _textTranslation.packageArchive)
 		applyTranslatedComputerCard(*bitmap, path, _textTranslation);
 	return bitmap;
 }
@@ -316,7 +324,7 @@ bool BCBEngine::showComputerDetailScreen(int compositeIndex) {
 	if (!composite)
 		return false;
 
-	if (_gameDescription->desc.language == Common::JA_JPN && _selectedTextLanguagePackageAvailable && variantSet.pathCount > 1) {
+	if (_textTranslation.packageArchive && variantSet.pathCount > 1) {
 		const ButtonControlRecord &button = kComputerDetailButtonTable[2];
 		const int sourceX = displayedVariantIndex + 1 < (int)variantSet.pathCount ? 312 : 472;
 		const int x = button.x - 0x24;
@@ -348,13 +356,13 @@ bool BCBEngine::showComputerDetailScreen(int compositeIndex) {
 	if (_computerDetailNextVariantEnabled && displayedVariantIndex + 1 >= (int)variantSet.pathCount)
 		_computerDetailVariantIndex = -1;
 
-	_currentDisplayState = 5;
+	_currentDisplayState = kDisplayComputerDetail;
 	_screen->update();
 	return true;
 }
 
 bool BCBEngine::handleComputerClick(const Common::Point &mousePosition) {
-	if (_currentDisplayState == 4 && _computerControlsActive) {
+	if (_currentDisplayState == kDisplayComputer && _computerControlsActive) {
 		const ButtonControlRecord &cancelButton = kComputerPrimaryButtonTable[1];
 		if (Common::Rect(cancelButton.x, cancelButton.y, cancelButton.x + cancelButton.width, cancelButton.y + cancelButton.height).contains(mousePosition)) {
 			drawComputerButtonPressed(cancelButton, 0xf8, 0x2d0);
@@ -386,7 +394,7 @@ bool BCBEngine::handleComputerClick(const Common::Point &mousePosition) {
 
 			playUiSound();
 			const int compositeIndex = _computerActiveChoiceIds[i] - 700;
-			PreparedComputerCard prepared;
+			PreparedComputerCard &prepared = _preparedComputerCard;
 			if (compositeIndex >= 0 && compositeIndex < (int)ARRAYSIZE(kComputerDetailBitmapVariantsBySelectedValue)) {
 				const CompositeBitmapVariantSet &variants = kComputerDetailBitmapVariantsBySelectedValue[compositeIndex];
 				if (variants.pathCount > 0) {
@@ -395,7 +403,6 @@ bool BCBEngine::handleComputerClick(const Common::Point &mousePosition) {
 					prepared.bitmap.reset(loadComputerDetailBitmap(prepared.path));
 				}
 			}
-			_preparedComputerCard = &prepared;
 			_computerSelectionXorRect = _computerActiveChoiceRects[i];
 			processXorRectangleBorderAnimation(true, _computerSelectionXorRect, Common::Rect(kComputerCompositeTransitionLeft, kComputerCompositeTransitionTop, kComputerCompositeTransitionRight, kComputerCompositeTransitionBottom));
 			_computerControlsActive = false;
@@ -403,12 +410,12 @@ bool BCBEngine::handleComputerClick(const Common::Point &mousePosition) {
 			_computerActiveChoiceIds.clear();
 			_computerActiveChoiceRects.clear();
 			processGameStateDispatcher(true);
-			_preparedComputerCard = nullptr;
+			prepared.bitmap.reset();
 			return true;
 		}
 	}
 
-	if (_currentDisplayState == 5 && _computerDetailControlsActive) {
+	if (_currentDisplayState == kDisplayComputerDetail && _computerDetailControlsActive) {
 		const ButtonControlRecord &continueButton = kComputerDetailButtonTable[1];
 		if (Common::Rect(continueButton.x, continueButton.y, continueButton.x + continueButton.width, continueButton.y + continueButton.height).contains(mousePosition)) {
 			drawComputerButtonPressed(continueButton, 0x149, 0x2b8);
@@ -439,12 +446,12 @@ bool BCBEngine::handleComputerClick(const Common::Point &mousePosition) {
 }
 
 bool BCBEngine::handleComputerKey(Common::KeyCode keycode) {
-	if (_currentDisplayState == 4 && _computerControlsActive && keycode == Common::KEYCODE_ESCAPE) {
+	if (_currentDisplayState == kDisplayComputer && _computerControlsActive && keycode == Common::KEYCODE_ESCAPE) {
 		const ButtonControlRecord &cancelButton = kComputerPrimaryButtonTable[1];
 		return handleComputerClick(Common::Point(cancelButton.x + 1, cancelButton.y + 1));
 	}
 
-	if (_currentDisplayState == 5 && _computerDetailControlsActive) {
+	if (_currentDisplayState == kDisplayComputerDetail && _computerDetailControlsActive) {
 		if (keycode == Common::KEYCODE_ESCAPE) {
 			const ButtonControlRecord &continueButton = kComputerDetailButtonTable[1];
 			return handleComputerClick(Common::Point(continueButton.x + 1, continueButton.y + 1));

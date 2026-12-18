@@ -86,13 +86,14 @@ public:
 	};
 
 	enum TrackingMode : uint8 {
-		kNoFollow			= 0,
-		kFollowMovement		= 1 << 0,
-		kFollowLeftClick	= 1 << 1,
-		kFollowRightClick	= 1 << 2,
-		kFollowLeftDrag		= 1 << 3,
-		kFollowRightDrag	= 1 << 4,
-		kFollowDefault		= kFollowMovement | kFollowLeftClick | kFollowRightClick
+		kNoFollow				= 0,
+		kFollowMovement			= 1 << 0,
+		kFollowLeftClick		= 1 << 1,
+		kFollowRightClick		= 1 << 2,
+		kFollowLeftDrag			= 1 << 3,
+		kFollowRightDrag		= 1 << 4,
+		kSeekToCurPos			= 1 << 5,
+		kFollowDefault = kFollowMovement | kFollowLeftClick | kFollowRightClick | kSeekToCurPos
 	};
 	constexpr friend TrackingMode operator|(TrackingMode a, TrackingMode b) {
 		return static_cast<TrackingMode>(static_cast<uint8>(a) | static_cast<uint8>(b));
@@ -102,7 +103,7 @@ public:
 		TraceRegion(int16 x, int16 y, uint16 w, uint16 h, uint16 cellW, uint16 cellH, uint16 padW, uint16 padH, MouseTracker *cb, TrackingMode mode, int16 traceStartPosX, int16 traceStartPosY,
 			int16 traceStepH, int16 traceStepV, EventMapping *eventMapping);
 
-		bool contains(Common::Point p) const {
+		bool contains(const Common::Point &p) const {
 			return p.x >= left && p.x <= right && p.y >= top && p.y <= bottom;
 		}
 
@@ -131,7 +132,7 @@ public:
 	void clearTraceRegions();
 
 	void parseEvent(const Common::Event &evt);
-	void gotoLastClickPos(int delay);
+	void gotoLastPos(int delay);
 	void raiseNextEvent(uint16 &singleFrameFlags, uint16 &sustainedFlags);
 	bool isActive() const;
 
@@ -145,6 +146,7 @@ private:
 	const TraceRegion *_newActiveRegion = nullptr;
 	const TraceRegion *_lastActiveRegion = nullptr;
 	Common::Point _clickedPos = Common::Point(0, -1);
+	Common::Point _movePos = Common::Point(0, -1);
 	bool _buttonDownL = false;
 	bool _buttonDownR = false;
 	uint8 _buttonFlagsL = 0;
@@ -207,6 +209,11 @@ protected:
 	GraphicsEngine *_gfx = nullptr;
 	MouseHandler *_mouseHandler = nullptr;
 	int _lastMouseMode = -1;
+
+	const int _realScreenWidth = 0;
+	const int _realScreenHeight = 0;
+	const int _virtualWidth = 0;
+	const int _virtualHeight = 0;
 
 private:
 	static InputHandler *createSegaInputHandler(Common::EventManager *eventManager, GraphicsEngine *gfx, UI *ui);

@@ -60,15 +60,17 @@ void MouseHandler::parseEvent(const Common::Event &evt) {
 	followMouse(mousePos, evt.type);
 }
 
-void MouseHandler::gotoLastClickPos(int delay) {
-	if (_clickedPos.y != -1) {
+void MouseHandler::gotoLastPos(int delay) {
+	Common::Point &dest = _clickedPos.y != -1 ? _clickedPos : _movePos;
+	if (dest.y != -1) {
 		for (const TraceRegion &region : _traceRegions) {
-			if (!region.contains(_clickedPos))
+			if (!region.contains(dest))
 				continue;
-			followMouse(_clickedPos, Common::EVENT_USER_FIRST_AVAILABLE);
+			followMouse(dest, Common::EVENT_USER_FIRST_AVAILABLE);
 			_feedTimer = delay; // Take into account the verbs tab's down/up anim and init time.
 			break;
 		}
+		_movePos.y = -1;
 	}
 }
 
@@ -111,6 +113,7 @@ bool MouseHandler::isActive() const {
 
 void MouseHandler::followMouse(const Common::Point &newPos, int mouseEventType) {
 	_newActiveRegion = nullptr;
+	_movePos.y = -1;
 
 	for (const TraceRegion &region : _traceRegions) {
 		if (!region.contains(newPos)) {
@@ -151,11 +154,12 @@ void MouseHandler::followMouse(const Common::Point &newPos, int mouseEventType) 
 		if (region.events == nullptr)
 			continue;
 
+		_movePos = newPos;
+
 		if (((mouseEventType == Common::EVENT_LBUTTONDOWN && (region.trackingMode & kFollowLeftClick)) || (mouseEventType == Common::EVENT_RBUTTONDOWN && (region.trackingMode & kFollowRightClick)) ||
 				(mouseEventType == Common::EVENT_MOUSEMOVE && ((region.trackingMode & kFollowMovement) || (_buttonDownL && (region.trackingMode & kFollowLeftDrag)) || (_buttonDownR && (region.trackingMode & kFollowRightDrag)))) ||
-						mouseEventType == Common::EVENT_USER_FIRST_AVAILABLE) && (cpos != vector && cpos != region.trackObjectDest)
-					/* || (region.trackObjectDest.y != -1 && vector != region.trackObjectDest && _eventChain.empty())*/) {
-
+						(mouseEventType == Common::EVENT_USER_FIRST_AVAILABLE && (region.trackingMode & kSeekToCurPos))) && (cpos != vector && cpos != region.trackObjectDest)) {
+			
 			int16 diffX = ABS(cpos.x - vector.x);
 			int16 diffY = ABS(cpos.y - vector.y);
 			_eventChain.clear();
@@ -309,6 +313,7 @@ void MouseHandler::followMouse(const Common::Point &newPos, int mouseEventType) 
 			}
 		}
 		_clickedPos.y = -1;
+		_movePos.y = -1;
 	}
 
 	_lastActiveRegion = _newActiveRegion;
@@ -409,7 +414,8 @@ MouseHandler::TraceRegion::TraceRegion(int16 x, int16 y, uint16 w, uint16 h, uin
 		(*cb)(trackObjectDest);
 }
 
-InputHandler::InputHandler(Common::EventManager *eventManager, GraphicsEngine *gfx) : _evt(eventManager), _gfx(gfx) {
+InputHandler::InputHandler(Common::EventManager *eventManager, GraphicsEngine *gfx) : _evt(eventManager), _gfx(gfx),
+	_realScreenWidth(gfx->realScreenWidth()), _realScreenHeight(gfx->realScreenHeight()), _virtualWidth(gfx->screenWidth()), _virtualHeight(gfx->screenHeight()) {
 	static const InputEvent defaultKeyEvents[] = {
 		// Arrow buttons
 		{ Common::EVENT_KEYDOWN,		Common::EVENT_KEYUP,		Common::KEYCODE_UP,			0x00, 0x01, false },
@@ -433,7 +439,9 @@ InputHandler::InputHandler(Common::EventManager *eventManager, GraphicsEngine *g
 	for (const InputEvent &k : defaultKeyEvents)
 		_keyEvents.push_back(k);
 
-	_mouseHandler = new MouseHandler(_gfx->realScreenWidth(), _gfx->realScreenHeight(), _gfx->screenWidth(), _gfx->screenHeight());
+	assert(_realScreenWidth > 0 && _realScreenHeight > 0 && _virtualWidth > 0 && _virtualHeight > 0);
+
+	_mouseHandler = new MouseHandler(_realScreenWidth, _realScreenHeight, _virtualWidth, _virtualHeight);
 }
 
 InputHandler::~InputHandler() {
